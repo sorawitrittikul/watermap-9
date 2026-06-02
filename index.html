@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>Water Quality Map Firebase</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,sans-serif}
+#map{height:100vh;height:100dvh}
+.panel{
+position:fixed;left:0;right:0;bottom:0;z-index:1000;
+background:#fff;border-radius:20px 20px 0 0;padding:14px;
+box-shadow:0 -4px 20px rgba(0,0,0,.15);max-height:55vh;overflow:auto;
+}
+.handle{width:50px;height:5px;background:#d1d5db;border-radius:99px;margin:0 auto 10px}
+select,button{width:100%;padding:14px;margin:6px 0;border:none;border-radius:12px;font-size:16px}
+select{background:#f3f4f6}
+button{background:#0ea5e9;color:white;font-weight:700}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.card{background:#f8fafc;padding:8px;border-radius:12px;text-align:center}
+.num{font-size:20px;font-weight:bold}
+.label{background:rgba(255,255,255,.95);padding:4px 8px;border-radius:8px;font-size:11px;font-weight:bold}
+@media(min-width:768px){
+.panel{left:20px;top:20px;bottom:auto;width:420px;border-radius:20px}
+.handle{display:none}
+}
+</style>
+</head>
+<body>
+<div id="map"></div>
+
+<div class="panel">
+<div class="handle"></div>
+<h3>💧 ระบบตรวจสอบคุณภาพน้ำ</h3>
+
+<select id="source"></select>
+
+<select id="status">
+<option value="safe">✅ ปลอดภัย</option>
+<option value="danger">⚠️ ไม่ปลอดภัย</option>
+</select>
+
+<div id="contWrap" style="display:none">
+<select id="cont">
+<option>Cu</option>
+<option>Al</option>
+<option>Pb</option>
+<option>Fe</option>
+</select>
+</div>
+
+<button id="saveBtn">💾 บันทึกผลตรวจ</button>
+
+<div class="stats">
+<div class="card">ทั้งหมด<div class="num">7</div></div>
+<div class="card">ปลอดภัย<div class="num" id="safeCount">0</div></div>
+<div class="card">เสี่ยง<div class="num" id="dangerCount">0</div></div>
+</div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import {
+  getFirestore,
+  doc,
+  setDoc,
+  getDocs,
+  collection,
+  deleteDoc
+} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyAwTYgTLo5nVvstqs2smPzs1DFC70_iMRk",
+  authDomain: "map9-4b6f8.firebaseapp.com",
+  projectId: "map9-4b6f8",
+  storageBucket: "map9-4b6f8.firebasestorage.app",
+  messagingSenderId: "786108739822",
+  appId: "1:786108739822:web:2d5acc218157b30d1b83ff"
+};
+
+const app = initializeApp(firebaseConfig);
+const db = getFirestore(app);
+
+const waterData=[
+{name:"น้ำประปา พื้นที่ชุมชนห้วยทรายขาว",lat:8.913593,lng:99.240576},
+{name:"น้ำบาดาล บ้านบางคราม",lat:9.293570,lng:99.020276},
+{name:"น้ำจากบ่อน้ำร้อน",lat:9.136347,lng:99.498198},
+{name:"น้ำดื่ม ห้องวิทยาศาสตร์",lat:9.130731,lng:99.323952},
+{name:"น้ำดื่มจากตู้กดน้ำ",lat:9.129699,lng:99.319936},
+{name:"น้ำจากห้องวิทย์",lat:9.130731,lng:99.323952},
+{name:"น้ำจากแม่น้ำตาปี",lat:9.137047,lng:99.308286}
+];
+
+const map=L.map('map').setView([9.13,99.32],10);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
+
+const greenIcon=new L.Icon({
+iconUrl:'https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-green.png',
+shadowUrl:'https://unpkg.com/leaflet@1.9.4/dist/images/marker-shadow.png',
+iconSize:[25,41],iconAnchor:[12,41]
+});
+
+const redIcon=new L.Icon({
+iconUrl:'https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-red.png',
+shadowUrl:'https://unpkg.com/leaflet@1.9.4/dist/images/marker-shadow.png',
+iconSize:[25,41],iconAnchor:[12,41]
+});
+
+const source=document.getElementById("source");
+const status=document.getElementById("status");
+const cont=document.getElementById("cont");
+const contWrap=document.getElementById("contWrap");
+
+waterData.forEach((p,i)=>{
+ source.innerHTML += `<option value="${i}">${p.name}</option>`;
+});
+
+status.onchange=()=>{
+ contWrap.style.display=status.value==="danger"?"block":"none";
+};
+
+let markers={};
+
+async function redraw(){
+ Object.values(markers).forEach(m=>map.removeLayer(m));
+ markers={};
+
+ const snap=await getDocs(collection(db,"water_points"));
+
+ let safe=0,danger=0;
+
+ snap.forEach(docSnap=>{
+   const idx=docSnap.id;
+   const val=docSnap.data();
+   const p=waterData[idx];
+   if(!p) return;
+
+   if(val.status==="safe") safe++;
+   else danger++;
+
+   const marker=L.marker([p.lat,p.lng],{
+      icon: val.status==="safe" ? greenIcon : redIcon
+   }).addTo(map);
+
+   const txt=val.status==="safe"
+      ? "🟢 ปลอดภัย"
+      : `🔴 ไม่ปลอดภัย (${val.contaminant})`;
+
+   marker.bindTooltip(
+      `<b>${p.name}</b><br>${txt}`,
+      {permanent:true,direction:"top",className:"label"}
+   );
+
+   marker.bindPopup(
+      `<b>${p.name}</b><br>${txt}<br>
+      <button onclick="window.deletePoint('${idx}')">ลบหมุด</button>`
+   );
+
+   markers[idx]=marker;
+ });
+
+ safeCount.textContent=safe;
+ dangerCount.textContent=danger;
+}
+
+window.deletePoint=async(idx)=>{
+ await deleteDoc(doc(db,"water_points",idx));
+ redraw();
+};
+
+saveBtn.onclick=async()=>{
+ const idx=source.value;
+
+ await setDoc(doc(db,"water_points",idx),{
+   status:status.value,
+   contaminant:status.value==="danger"?cont.value:"",
+   updatedAt:new Date().toISOString()
+ });
+
+ redraw();
+
+ const p=waterData[idx];
+ map.setView([p.lat,p.lng],14);
+};
+
+redraw();
+</script>
+</body>
+</html>
